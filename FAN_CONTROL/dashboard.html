@@ -1,0 +1,976 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Smart Fan Controller</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/mqtt/4.3.7/mqtt.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@300;400;500;700&family=Space+Grotesk:wght@300;400;500;600&display=swap');
+
+  :root {
+    --bg:        #0a0c0f;
+    --bg2:       #10141a;
+    --bg3:       #161c24;
+    --bg4:       #1e2633;
+    --border:    #ffffff0f;
+    --border2:   #ffffff18;
+    --text:      #e8edf5;
+    --muted:     #6b7a90;
+    --accent:    #00d4ff;
+    --accent2:   #0099cc;
+    --green:     #00e5a0;
+    --amber:     #ffb020;
+    --red:       #ff4757;
+    --purple:    #a855f7;
+    --mono:      'JetBrains Mono', monospace;
+    --sans:      'Space Grotesk', sans-serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    font-family: var(--sans);
+    background: var(--bg);
+    color: var(--text);
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  /* ── Scanline overlay ── */
+  body::before {
+    content: '';
+    position: fixed; inset: 0;
+    background: repeating-linear-gradient(
+      0deg, transparent, transparent 2px,
+      rgba(0,0,0,0.03) 2px, rgba(0,0,0,0.03) 4px
+    );
+    pointer-events: none; z-index: 9999;
+  }
+
+  /* ── Header ── */
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 1rem 2rem;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg2);
+    position: sticky; top: 0; z-index: 100;
+  }
+
+  .logo {
+    font-family: var(--mono);
+    font-size: 14px; font-weight: 700; letter-spacing: 2px;
+    color: var(--accent);
+    text-transform: uppercase;
+  }
+  .logo span { color: var(--muted); font-weight: 300; }
+
+  .conn-status {
+    display: flex; align-items: center; gap: 8px;
+    font-family: var(--mono); font-size: 11px; color: var(--muted);
+  }
+  .conn-dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--amber);
+    box-shadow: 0 0 8px currentColor;
+    transition: background .4s;
+  }
+  .conn-dot.ok  { background: var(--green); }
+  .conn-dot.err { background: var(--red); }
+
+  .timestamp {
+    font-family: var(--mono); font-size: 11px; color: var(--muted);
+  }
+
+  /* ── Layout ── */
+  main { padding: 1.5rem 2rem; display: flex; flex-direction: column; gap: 1.25rem; }
+
+  /* ── Metric Cards ── */
+  .metrics { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1rem; }
+
+  .metric-card {
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 1.25rem;
+    position: relative; overflow: hidden;
+    transition: border-color .2s;
+  }
+  .metric-card:hover { border-color: var(--border2); }
+
+  .metric-card::before {
+    content: '';
+    position: absolute; top: 0; left: 0; right: 0; height: 2px;
+    background: var(--card-accent, var(--accent));
+    opacity: .6;
+  }
+
+  .metric-label {
+    font-size: 10px; letter-spacing: 1.5px; text-transform: uppercase;
+    color: var(--muted); margin-bottom: 10px;
+    display: flex; align-items: center; gap: 6px;
+  }
+  .metric-label svg { opacity: .6; }
+
+  .metric-value {
+    font-family: var(--mono); font-size: 32px; font-weight: 700;
+    line-height: 1; color: var(--card-color, var(--text));
+    transition: color .4s;
+  }
+  .metric-unit {
+    font-family: var(--mono); font-size: 13px; color: var(--muted);
+    margin-left: 4px; font-weight: 300;
+  }
+  .metric-sub {
+    font-size: 11px; color: var(--muted); margin-top: 8px;
+    font-family: var(--mono);
+  }
+
+  /* ── 2-col grid ── */
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem; }
+  .grid3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 1.25rem; }
+
+  /* ── Panel ── */
+  .panel {
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    overflow: hidden;
+  }
+
+  .panel-header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: .75rem 1.25rem;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg3);
+  }
+  .panel-title {
+    font-size: 11px; letter-spacing: 1.5px; text-transform: uppercase;
+    color: var(--muted); display: flex; align-items: center; gap: 8px;
+  }
+  .panel-title .dot {
+    width: 6px; height: 6px; border-radius: 50%;
+    background: var(--accent); box-shadow: 0 0 6px var(--accent);
+  }
+  .panel-title .dot.green { background: var(--green); box-shadow: 0 0 6px var(--green); }
+  .panel-title .dot.amber { background: var(--amber); box-shadow: 0 0 6px var(--amber); }
+  .panel-title .dot.red   { background: var(--red);   box-shadow: 0 0 6px var(--red); }
+
+  .panel-body { padding: 1.25rem; }
+
+  /* ── Charts ── */
+  .chart-wrap { position: relative; height: 160px; }
+
+  /* ── PID Sliders ── */
+  .pid-group { display: flex; flex-direction: column; gap: 14px; }
+
+  .pid-row { display: flex; flex-direction: column; gap: 6px; }
+
+  .pid-top {
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .pid-key {
+    font-family: var(--mono); font-size: 13px; font-weight: 700;
+    color: var(--accent); min-width: 32px;
+  }
+  .pid-name { font-size: 11px; color: var(--muted); }
+  .pid-val {
+    font-family: var(--mono); font-size: 14px; font-weight: 500;
+    color: var(--text); min-width: 44px; text-align: right;
+  }
+
+  input[type=range] {
+    -webkit-appearance: none;
+    width: 100%; height: 4px;
+    background: var(--bg4); border-radius: 2px; outline: none;
+    cursor: pointer;
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 14px; height: 14px; border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 8px var(--accent);
+    cursor: pointer; transition: transform .15s;
+  }
+  input[type=range]::-webkit-slider-thumb:hover { transform: scale(1.3); }
+  input[type=range].ki-range::-webkit-slider-thumb { background: var(--green);  box-shadow: 0 0 8px var(--green); }
+  input[type=range].kd-range::-webkit-slider-thumb { background: var(--purple); box-shadow: 0 0 8px var(--purple); }
+
+  /* ── Buttons ── */
+  .btn {
+    font-family: var(--sans); font-size: 12px; letter-spacing: .5px;
+    padding: 9px 18px; border-radius: 8px; cursor: pointer;
+    border: 1px solid; transition: all .15s;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .btn-primary {
+    background: var(--accent2); border-color: var(--accent);
+    color: var(--bg); font-weight: 600;
+  }
+  .btn-primary:hover { background: var(--accent); box-shadow: 0 0 16px var(--accent); }
+  .btn-ghost {
+    background: transparent; border-color: var(--border2); color: var(--muted);
+  }
+  .btn-ghost:hover { border-color: var(--accent); color: var(--accent); }
+  .btn-danger { background: transparent; border-color: var(--red); color: var(--red); }
+  .btn-danger:hover { background: var(--red); color: var(--bg); }
+  .btn:active { transform: scale(.97); }
+
+  /* ── Anomaly Log ── */
+  .anomaly-log {
+    display: flex; flex-direction: column; gap: 6px;
+    max-height: 200px; overflow-y: auto;
+  }
+  .anomaly-log::-webkit-scrollbar { width: 4px; }
+  .anomaly-log::-webkit-scrollbar-track { background: transparent; }
+  .anomaly-log::-webkit-scrollbar-thumb { background: var(--bg4); border-radius: 2px; }
+
+  .log-item {
+    display: flex; align-items: flex-start; gap: 10px;
+    padding: 8px 10px; border-radius: 8px; font-size: 12px;
+    border-left: 2px solid; line-height: 1.5;
+    animation: slideIn .2s ease;
+  }
+  @keyframes slideIn { from { opacity:0; transform: translateX(-8px); } to { opacity:1; transform: none; } }
+  .log-item.ok     { background: rgba(0,229,160,.06); border-color: var(--green); color: #a8f0d8; }
+  .log-item.warn   { background: rgba(255,176,32,.06); border-color: var(--amber); color: #ffd480; }
+  .log-item.danger { background: rgba(255,71,87,.06);  border-color: var(--red);   color: #ff9aa3; }
+  .log-time { font-family: var(--mono); font-size: 10px; opacity: .6; white-space: nowrap; }
+
+  /* ── Anomaly Score Bar ── */
+  .score-wrap {
+    display: flex; align-items: center; gap: 12px; margin-bottom: 12px;
+  }
+  .score-track {
+    flex: 1; height: 6px; background: var(--bg4); border-radius: 3px; overflow: hidden;
+  }
+  .score-fill {
+    height: 100%; border-radius: 3px;
+    background: var(--green);
+    transition: width .5s ease, background .5s ease;
+    box-shadow: 0 0 8px currentColor;
+  }
+  .score-label {
+    font-family: var(--mono); font-size: 13px; font-weight: 700;
+    min-width: 36px; text-align: right;
+  }
+
+  /* ── AI Panel ── */
+  .ai-panel {
+    background: var(--bg3);
+    border-radius: 8px; padding: 12px;
+    font-size: 13px; line-height: 1.7;
+    color: var(--text);
+    min-height: 80px; position: relative;
+  }
+  .ai-panel.loading { color: var(--muted); font-style: italic; }
+  .ai-panel.loading::after {
+    content: '...';
+    animation: dots 1.2s infinite;
+  }
+  @keyframes dots {
+    0%,20%  { content: '.'; }
+    40%,60% { content: '..'; }
+    80%,100%{ content: '...'; }
+  }
+
+  /* ── Prediction Rows ── */
+  .pred-row {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 8px 10px; background: var(--bg3); border-radius: 8px;
+    margin-bottom: 8px; border: 1px solid var(--border);
+  }
+  .pred-time { font-size: 12px; color: var(--muted); font-family: var(--mono); }
+  .pred-val-wrap { display: flex; align-items: baseline; gap: 6px; }
+  .pred-num { font-family: var(--mono); font-size: 16px; font-weight: 700; }
+  .pred-trend { font-size: 12px; font-family: var(--mono); }
+  .t-up { color: var(--red); }
+  .t-dn { color: var(--green); }
+  .t-st { color: var(--muted); }
+
+  /* ── Mode Badge ── */
+  .mode-badge {
+    font-family: var(--mono); font-size: 10px; letter-spacing: 1px;
+    padding: 3px 8px; border-radius: 4px; text-transform: uppercase;
+    border: 1px solid;
+  }
+  .mode-auto   { border-color: var(--green);  color: var(--green);  background: rgba(0,229,160,.08); }
+  .mode-manual { border-color: var(--amber);  color: var(--amber);  background: rgba(255,176,32,.08); }
+
+  /* ── Nút mức manual ── */
+  .level-btn {
+    flex: 1; border-radius: 8px; cursor: pointer;
+    border: 1px solid var(--border2); background: transparent;
+    color: var(--muted); font-family: var(--sans);
+    padding: 10px 4px; display: flex; flex-direction: column;
+    align-items: center; gap: 4px; transition: all .15s;
+  }
+  .level-btn:hover { border-color: var(--accent); color: var(--accent); }
+  .level-btn:active { transform: scale(.96); }
+  .level-btn.active-0 { border-color: var(--muted);  color: var(--bg); background: var(--muted); }
+  .level-btn.active-1 { border-color: var(--green);  color: var(--bg); background: var(--green); }
+  .level-btn.active-2 { border-color: var(--amber);  color: var(--bg); background: var(--amber); }
+  .level-btn.active-3 { border-color: var(--red);    color: var(--bg); background: var(--red); }
+  .level-num  { font-family: var(--mono); font-size: 15px; font-weight: 700; line-height: 1; }
+  .level-rpm  { font-family: var(--mono); font-size: 10px; opacity: .85; }
+  .level-label{ font-size: 10px; letter-spacing: .3px; }
+
+  /* ── Tabs ── */
+  .tab-bar { display: flex; gap: 0; border-bottom: 1px solid var(--border); margin-bottom: 1rem; }
+  .tab-btn {
+    font-family: var(--sans); font-size: 11px; letter-spacing: .5px;
+    padding: 8px 16px; cursor: pointer; border: none;
+    background: transparent; color: var(--muted);
+    border-bottom: 2px solid transparent; transition: all .2s;
+    text-transform: uppercase;
+  }
+  .tab-btn.active { color: var(--accent); border-bottom-color: var(--accent); }
+  .tab-btn:hover:not(.active) { color: var(--text); }
+
+  /* ── Gauge ring ── */
+  .gauge-wrap { display: flex; justify-content: center; margin: 8px 0; }
+  .gauge-svg text { font-family: var(--mono); }
+
+  /* ── Responsive ── */
+  @media (max-width: 900px) {
+    .metrics { grid-template-columns: repeat(2, 1fr); }
+    .grid2   { grid-template-columns: 1fr; }
+    main     { padding: 1rem; }
+  }
+  @media (max-width: 600px) {
+    .metrics { grid-template-columns: 1fr 1fr; }
+    header   { padding: .75rem 1rem; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ═══════════════════════════ HEADER ═══════════════════════════ -->
+<header>
+  <div class="logo">Fan<span>Ctrl</span> <span style="color:var(--border2)">|</span> ESP32</div>
+  <div class="conn-status">
+    <div class="conn-dot" id="conn-dot"></div>
+    <span id="conn-text">Đang kết nối...</span>
+  </div>
+  <div class="timestamp" id="timestamp">--:--:--</div>
+</header>
+
+<!-- ═══════════════════════════ MAIN ═══════════════════════════ -->
+<main>
+
+  <!-- ── Metric Cards ── -->
+  <div class="metrics">
+    <div class="metric-card" style="--card-accent:var(--red); --card-color:var(--red)">
+      <div class="metric-label">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/></svg>
+        Nhiệt độ
+      </div>
+      <div><span class="metric-value" id="v-temp">--</span><span class="metric-unit">°C</span></div>
+      <div class="metric-sub" id="sub-temp">Chờ dữ liệu...</div>
+    </div>
+
+    <div class="metric-card" style="--card-accent:var(--accent); --card-color:var(--accent)">
+      <div class="metric-label">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/></svg>
+        Độ ẩm
+      </div>
+      <div><span class="metric-value" id="v-hum">--</span><span class="metric-unit">%</span></div>
+      <div class="metric-sub" id="sub-hum">Chờ dữ liệu...</div>
+    </div>
+
+    <div class="metric-card" style="--card-accent:var(--purple); --card-color:var(--purple)">
+      <div class="metric-label">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+        RPM Mục tiêu
+      </div>
+      <div><span class="metric-value" id="v-target">--</span></div>
+      <div class="metric-sub" id="sub-mode">Mode: --</div>
+    </div>
+
+    <div class="metric-card" style="--card-accent:var(--green); --card-color:var(--green)">
+      <div class="metric-label">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+        RPM Thực tế
+      </div>
+      <div><span class="metric-value" id="v-current">--</span></div>
+      <div class="metric-sub" id="sub-pwm">PWM: --</div>
+    </div>
+  </div>
+
+  <!-- ── Charts Row ── -->
+  <div class="grid2">
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title"><span class="dot"></span>Tốc độ quạt theo thời gian</div>
+        <div style="display:flex;gap:12px;font-size:10px;font-family:var(--mono)">
+          <span style="color:var(--purple)">— Mục tiêu</span>
+          <span style="color:var(--green)">— Thực tế</span>
+        </div>
+      </div>
+      <div class="panel-body">
+        <div class="chart-wrap"><canvas id="rpmChart" role="img" aria-label="RPM chart">RPM</canvas></div>
+      </div>
+    </div>
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title"><span class="dot amber"></span>Môi trường</div>
+        <div style="display:flex;gap:12px;font-size:10px;font-family:var(--mono)">
+          <span style="color:var(--red)">— Nhiệt độ</span>
+          <span style="color:var(--accent)">— Độ ẩm</span>
+        </div>
+      </div>
+      <div class="panel-body">
+        <div class="chart-wrap"><canvas id="envChart" role="img" aria-label="Env chart">Env</canvas></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── AI + Anomaly + PID Row ── -->
+  <div class="grid3">
+
+    <!-- ── Dự đoán nhiệt độ ── -->
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title"><span class="dot red"></span>Dự đoán nhiệt độ</div>
+        <button class="btn btn-ghost" style="padding:4px 10px;font-size:10px" onclick="runPredictAI()">AI ↗</button>
+      </div>
+      <div class="panel-body">
+        <div id="pred-2m"  class="pred-row"><span class="pred-time">+2 phút</span><div class="pred-val-wrap"><span class="pred-num" style="color:var(--text)">--</span><span class="metric-unit">°C</span><span class="pred-trend t-st" id="pt-2m">–</span></div></div>
+        <div id="pred-5m"  class="pred-row"><span class="pred-time">+5 phút</span><div class="pred-val-wrap"><span class="pred-num" style="color:var(--text)">--</span><span class="metric-unit">°C</span><span class="pred-trend t-st" id="pt-5m">–</span></div></div>
+        <div id="pred-10m" class="pred-row"><span class="pred-time">+10 phút</span><div class="pred-val-wrap"><span class="pred-num" style="color:var(--text)">--</span><span class="metric-unit">°C</span><span class="pred-trend t-st" id="pt-10m">–</span></div></div>
+        <div class="ai-panel loading" id="predict-ai-box">Chờ đủ 10 điểm dữ liệu</div>
+      </div>
+    </div>
+
+    <!-- ── Phát hiện bất thường ── -->
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title"><span class="dot amber" id="anomaly-dot"></span>Phát hiện bất thường</div>
+        <button class="btn btn-ghost" style="padding:4px 10px;font-size:10px" onclick="runAnomalyAI()">AI ↗</button>
+      </div>
+      <div class="panel-body">
+        <div class="score-wrap">
+          <span style="font-size:11px;color:var(--muted);min-width:60px">Mức nguy cơ</span>
+          <div class="score-track"><div class="score-fill" id="score-fill" style="width:0%"></div></div>
+          <span class="score-label" id="score-pct" style="color:var(--green)">0%</span>
+        </div>
+        <div class="anomaly-log" id="anomaly-log">
+          <div style="font-size:12px;color:var(--muted);padding:4px 0">Đang giám sát...</div>
+        </div>
+        <div style="display:flex;gap:8px;margin-top:10px;font-size:11px;font-family:var(--mono)">
+          <span style="color:var(--muted)">Tổng: <strong id="stat-total" style="color:var(--text)">0</strong></span>
+          <span style="color:var(--amber)">Warn: <strong id="stat-warn">0</strong></span>
+          <span style="color:var(--red)">Crit: <strong id="stat-crit">0</strong></span>
+        </div>
+        <div class="ai-panel" id="anomaly-ai-box" style="margin-top:10px;display:none"></div>
+      </div>
+    </div>
+
+    <!-- ── PID ── -->
+    <div class="panel">
+      <div class="panel-header">
+        <div class="panel-title"><span class="dot green"></span>Bộ điều khiển PID</div>
+        <span id="mode-badge" class="mode-badge mode-auto">AUTO</span>
+      </div>
+      <div class="panel-body">
+        <div class="pid-group">
+          <div class="pid-row">
+            <div class="pid-top">
+              <span class="pid-key" style="color:var(--accent)">Kp</span>
+              <span class="pid-name">Phản ứng tức thì</span>
+              <span class="pid-val" id="kp-val">5.0</span>
+            </div>
+            <input type="range" id="kp" min="0" max="20" step="0.1" value="5">
+          </div>
+          <div class="pid-row">
+            <div class="pid-top">
+              <span class="pid-key" style="color:var(--green)">Ki</span>
+              <span class="pid-name">Bù sai số tích lũy</span>
+              <span class="pid-val" id="ki-val">0.10</span>
+            </div>
+            <input type="range" id="ki" min="0" max="2" step="0.01" value="0.1" class="ki-range">
+          </div>
+          <div class="pid-row">
+            <div class="pid-top">
+              <span class="pid-key" style="color:var(--purple)">Kd</span>
+              <span class="pid-name">Giảm dao động</span>
+              <span class="pid-val" id="kd-val">0.10</span>
+            </div>
+            <input type="range" id="kd" min="0" max="2" step="0.01" value="0.1" class="kd-range">
+          </div>
+        </div>
+
+        <div style="display:flex;gap:8px;margin-top:14px">
+          <button class="btn btn-primary" style="flex:1" onclick="sendPID()">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+            Gửi PID
+          </button>
+          <button class="btn btn-ghost" onclick="resetPID()">Reset</button>
+        </div>
+
+        <div style="margin-top:10px;border-top:1px solid var(--border);padding-top:10px">
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px">
+            <span style="font-size:10px;letter-spacing:1px;text-transform:uppercase;color:var(--muted)">Điều khiển thủ công</span>
+            <button class="btn btn-ghost" id="btn-auto" style="padding:4px 12px;font-size:11px" onclick="setMode('auto')">
+              ⟳ Auto (ANFIS)
+            </button>
+          </div>
+          <!-- 4 nút mức tốc độ -->
+          <div style="display:flex;gap:6px">
+            <button class="level-btn" id="lv-0" onclick="setLevel(0)">
+              <span class="level-num">0</span>
+              <span class="level-rpm">0 RPM</span>
+              <span class="level-label">Tắt</span>
+            </button>
+            <button class="level-btn" id="lv-1" onclick="setLevel(1)">
+              <span class="level-num">1</span>
+              <span class="level-rpm">93 RPM</span>
+              <span class="level-label">Thấp</span>
+            </button>
+            <button class="level-btn" id="lv-2" onclick="setLevel(2)">
+              <span class="level-num">2</span>
+              <span class="level-rpm">186 RPM</span>
+              <span class="level-label">Vừa</span>
+            </button>
+            <button class="level-btn" id="lv-3" onclick="setLevel(3)">
+              <span class="level-num">3</span>
+              <span class="level-rpm">280 RPM</span>
+              <span class="level-label">Cao</span>
+            </button>
+          </div>
+          <div id="manual-status" style="margin-top:8px;font-size:11px;color:var(--muted);font-family:var(--mono);min-height:16px"></div>
+        </div>
+      </div>
+    </div>
+
+  </div>
+
+</main>
+
+<script>
+// ══════════════════════════════════════════════
+//  CONFIG
+// ══════════════════════════════════════════════
+const BROKER   = 'wss://fd1b40adf3a24e02bb793de983f6a6ad.s1.eu.hivemq.cloud:8884/mqtt';
+const USER     = 'trongtaiuit';
+const PASS     = 'Trongtaiuit@123';
+const T_STATUS = 'project/fan/status';
+const T_PID    = 'project/fan/pid';
+const T_CTRL   = 'project/fan/control';
+const T_ALERT  = 'project/fan/alert';
+
+// ══════════════════════════════════════════════
+//  STATE
+// ══════════════════════════════════════════════
+const MAX  = 60;
+const chartLabels = [];
+const dRpmTgt = [], dRpmCur = [], dTemp = [], dHum = [];
+let history = [];          // {t, h, tgt, cur, ts}
+let anomalyLog = [];
+let statWarn = 0, statCrit = 0;
+let lastData = {};
+let mqttClient = null;
+
+// ══════════════════════════════════════════════
+//  CHARTS
+// ══════════════════════════════════════════════
+function makeChart(id, datasets, y2Label) {
+  const ctx = document.getElementById(id);
+  const opts = {
+    responsive: true, maintainAspectRatio: false,
+    animation: { duration: 200 },
+    plugins: { legend: { display: false } },
+    scales: {
+      x: { ticks: { color: '#6b7a90', font: { size: 9, family: 'JetBrains Mono' }, maxTicksLimit: 6 },
+           grid: { color: 'rgba(255,255,255,0.04)' } },
+      y: { ticks: { color: '#6b7a90', font: { size: 9, family: 'JetBrains Mono' } },
+           grid: { color: 'rgba(255,255,255,0.04)' } }
+    }
+  };
+  if (y2Label) {
+    opts.scales.y2 = {
+      position: 'right',
+      ticks: { color: '#6b7a90', font: { size: 9, family: 'JetBrains Mono' } },
+      grid: { drawOnChartArea: false }
+    };
+  }
+  return new Chart(ctx, { type: 'line', data: { labels: chartLabels, datasets }, options: opts });
+}
+
+const rpmChart = makeChart('rpmChart', [
+  { data: dRpmTgt, borderColor: '#a855f7', borderDash: [4,3], borderWidth: 1.5, pointRadius: 0, tension: 0.4, fill: false },
+  { data: dRpmCur, borderColor: '#00e5a0', borderWidth: 2,    pointRadius: 0, tension: 0.4, fill: { target: 'origin', above: 'rgba(0,229,160,0.04)' } }
+]);
+const envChart = makeChart('envChart', [
+  { data: dTemp, borderColor: '#ff4757', borderWidth: 1.5, pointRadius: 0, tension: 0.4, fill: false, yAxisID: 'y' },
+  { data: dHum,  borderColor: '#00d4ff', borderWidth: 1.5, pointRadius: 0, tension: 0.4, fill: false, yAxisID: 'y2' }
+], true);
+
+function pushChart(t, h, tgt, cur) {
+  const ts = new Date().toLocaleTimeString('vi-VN', { hour:'2-digit', minute:'2-digit', second:'2-digit' });
+  chartLabels.push(ts); dRpmTgt.push(tgt); dRpmCur.push(cur); dTemp.push(t); dHum.push(h);
+  if (chartLabels.length > MAX) { chartLabels.shift(); dRpmTgt.shift(); dRpmCur.shift(); dTemp.shift(); dHum.shift(); }
+  rpmChart.update(); envChart.update();
+}
+
+// ══════════════════════════════════════════════
+//  UI UPDATE
+// ══════════════════════════════════════════════
+function updateUI(d) {
+  lastData = d;
+  document.getElementById('v-temp').textContent    = (+d.temp).toFixed(1);
+  document.getElementById('v-hum').textContent     = (+d.hum).toFixed(1);
+  document.getElementById('v-target').textContent  = Math.round(d.targetRPM);
+  document.getElementById('v-current').textContent = Math.round(d.currentRPM);
+  document.getElementById('sub-pwm').textContent   = `PWM: ${d.pwm ?? '--'}  |  Sai số: ${Math.round(d.targetRPM - d.currentRPM)} RPM`;
+  document.getElementById('sub-mode').textContent  = `Mode: ${d.mode === 'auto' ? 'Fuzzy Auto' : 'Thủ công'}`;
+  document.getElementById('timestamp').textContent = new Date().toLocaleTimeString('vi-VN');
+
+  // Sync PID sliders nếu ESP32 báo về
+ /* if (d.kp !== undefined) {
+    document.getElementById('kp').value = d.kp;
+    document.getElementById('kp-val').textContent = (+d.kp).toFixed(1);
+  }
+  if (d.ki !== undefined) {
+    document.getElementById('ki').value = d.ki;
+    document.getElementById('ki-val').textContent = (+d.ki).toFixed(2);
+  }
+  if (d.kd !== undefined) {
+    document.getElementById('kd').value = d.kd;
+    document.getElementById('kd-val').textContent = (+d.kd).toFixed(2);
+  }*/
+    if (d.kp !== undefined && document.activeElement.id !== 'kp') {
+        document.getElementById('kp').value = d.kp;
+        document.getElementById('kp-val').textContent = (+d.kp).toFixed(1);
+    }
+    if (d.ki !== undefined && document.activeElement.id !== 'ki') {
+        document.getElementById('ki').value = d.ki;
+        document.getElementById('ki-val').textContent = (+d.ki).toFixed(2);
+    }
+    if (d.kd !== undefined && document.activeElement.id !== 'kd') {
+        document.getElementById('kd').value = d.kd;
+        document.getElementById('kd-val').textContent = (+d.kd).toFixed(2);
+    }
+
+  const mb = document.getElementById('mode-badge');
+  if (d.mode === 'auto') { mb.textContent = 'AUTO'; mb.className = 'mode-badge mode-auto'; }
+  else                   { mb.textContent = 'MANUAL'; mb.className = 'mode-badge mode-manual'; }
+
+  // Highlight nút level active (ESP32 gửi field "level" trong status)
+  if (d.level !== undefined) {
+    highlightLevel(d.mode === 'manual' ? d.level : -1);
+  }
+
+  // Temp color
+  const tv = document.getElementById('v-temp');
+  if (+d.temp > 35)      { tv.style.color = 'var(--red)'; document.getElementById('sub-temp').textContent = 'Nóng - quạt tăng tốc'; }
+  else if (+d.temp > 28) { tv.style.color = 'var(--amber)'; document.getElementById('sub-temp').textContent = 'Ấm'; }
+  else                   { tv.style.color = 'var(--accent)'; document.getElementById('sub-temp').textContent = 'Mát'; }
+
+  const sub = document.getElementById('sub-hum');
+  sub.textContent = +d.hum > 75 ? 'Độ ẩm cao' : +d.hum > 45 ? 'Độ ẩm tốt' : 'Độ ẩm thấp';
+}
+
+// ══════════════════════════════════════════════
+//  PREDICTION (linear regression)
+// ══════════════════════════════════════════════
+function linearSlope(arr) {
+  const n = arr.length; if (n < 2) return 0;
+  let sx = 0, sy = 0, sxy = 0, sxx = 0;
+  for (let i = 0; i < n; i++) { sx += i; sy += arr[i]; sxy += i*arr[i]; sxx += i*i; }
+  return (n*sxy - sx*sy) / (n*sxx - sx*sx);
+}
+
+function updatePredictions() {
+  if (dTemp.length < 10) return;
+  const recent = dTemp.slice(-20);
+  const slope  = linearSlope(recent);
+  const curr   = recent[recent.length - 1];
+  const INTERVAL = 2; // seconds per data point
+
+  const pred2  = curr + slope * (2*60/INTERVAL);
+  const pred5  = curr + slope * (5*60/INTERVAL);
+  const pred10 = curr + slope * (10*60/INTERVAL);
+
+  function renderPred(rowId, trendId, val) {
+    const row = document.getElementById(rowId);
+    row.querySelector('.pred-num').textContent = val.toFixed(1);
+    const diff = val - curr;
+    const el   = document.getElementById(trendId);
+    if (diff > 0.5)       { el.textContent = `▲ +${diff.toFixed(1)}`; el.className = 'pred-trend t-up'; }
+    else if (diff < -0.5) { el.textContent = `▼ ${diff.toFixed(1)}`;  el.className = 'pred-trend t-dn'; }
+    else                  { el.textContent = '→';                      el.className = 'pred-trend t-st'; }
+    // Color the number
+    const c = val > 35 ? 'var(--red)' : val > 28 ? 'var(--amber)' : 'var(--text)';
+    row.querySelector('.pred-num').style.color = c;
+  }
+  renderPred('pred-2m',  'pt-2m',  pred2);
+  renderPred('pred-5m',  'pt-5m',  pred5);
+  renderPred('pred-10m', 'pt-10m', pred10);
+
+  // Local quick insight (không gọi API)
+  const box = document.getElementById('predict-ai-box');
+  const degPerMin = (slope * 60 / INTERVAL).toFixed(2);
+  if (Math.abs(slope) < 0.005) {
+    box.className = 'ai-panel';
+    box.textContent = 'Nhiệt độ ổn định. Hệ thống Fuzzy hoạt động bình thường.';
+  } else if (slope > 0.02) {
+    box.className = 'ai-panel';
+    box.style.color = 'var(--red)';
+    box.textContent = `Nhiệt độ đang tăng ${degPerMin}°C/phút. Dự báo ${pred5.toFixed(1)}°C sau 5 phút. Quạt sẽ cần tăng tốc sớm.`;
+  } else if (slope > 0) {
+    box.className = 'ai-panel';
+    box.style.color = 'var(--amber)';
+    box.textContent = `Nhiệt độ tăng nhẹ (${degPerMin}°C/phút). Fuzzy sẽ tự điều chỉnh.`;
+  } else {
+    box.className = 'ai-panel';
+    box.style.color = 'var(--green)';
+    box.textContent = `Nhiệt độ đang giảm (${degPerMin}°C/phút). Quạt sẽ giảm tốc trong vài phút tới.`;
+  }
+  box.style.removeProperty('color');
+}
+
+// ══════════════════════════════════════════════
+//  ANOMALY DETECTION
+// ══════════════════════════════════════════════
+function checkAnomalies(d) {
+  const tr = +d.targetRPM, cr = +d.currentRPM, t = +d.temp;
+  const events = [];
+  let score = 0;
+
+  if (tr > 20) {
+    const dev = Math.abs(cr - tr) / tr * 100;
+    if (dev > 40)      { events.push({ type:'danger', msg: `RPM lệch ${dev.toFixed(0)}% (tgt=${Math.round(tr)}, act=${Math.round(cr)}) — kiểm tra encoder hoặc motor` }); score += 60; }
+    else if (dev > 20) { events.push({ type:'warn',   msg: `RPM lệch ${dev.toFixed(0)}% so với mục tiêu — PID chưa hội tụ` }); score += 30; }
+  }
+
+  if (tr < 1 && cr > 30) {
+    events.push({ type:'warn', msg: `Quạt quay ${Math.round(cr)} RPM khi target=0 — kiểm tra IN1/IN2` });
+    score += 40;
+  }
+
+  if (dTemp.length >= 5) {
+    const avg = dTemp.slice(-5).reduce((a,b)=>a+b,0) / 5;
+    if (t - avg > 4) { events.push({ type:'warn', msg: `Nhiệt độ tăng đột biến +${(t-avg).toFixed(1)}°C trong ~10s` }); score += 25; }
+  }
+
+  if (t > 39) { events.push({ type:'danger', msg: `Overtemp: ${t.toFixed(1)}°C — kiểm tra nguồn nhiệt` }); score += 35; }
+
+  score = Math.min(score, 100);
+
+  // Update score bar
+  const fill = document.getElementById('score-fill');
+  const pctEl = document.getElementById('score-pct');
+  const adot  = document.getElementById('anomaly-dot');
+  fill.style.width = score + '%';
+  pctEl.textContent = score + '%';
+  if (score >= 50) {
+    fill.style.background = 'var(--red)';   pctEl.style.color = 'var(--red)';
+    adot.className = 'dot red';
+  } else if (score >= 20) {
+    fill.style.background = 'var(--amber)'; pctEl.style.color = 'var(--amber)';
+    adot.className = 'dot amber';
+  } else {
+    fill.style.background = 'var(--green)'; pctEl.style.color = 'var(--green)';
+    adot.className = 'dot green';
+  }
+
+  if (events.length > 0) {
+    const ts = new Date().toLocaleTimeString('vi-VN', { hour:'2-digit', minute:'2-digit', second:'2-digit' });
+    events.forEach(ev => {
+      anomalyLog.unshift({ ...ev, ts });
+      if (ev.type === 'warn')   statWarn++;
+      if (ev.type === 'danger') statCrit++;
+    });
+    if (anomalyLog.length > 40) anomalyLog.splice(40);
+  }
+
+  const logEl = document.getElementById('anomaly-log');
+  if (anomalyLog.length === 0) {
+    logEl.innerHTML = '<div style="font-size:12px;color:var(--muted);padding:4px 0">Không phát hiện bất thường.</div>';
+  } else {
+    logEl.innerHTML = anomalyLog.slice(0, 12).map(e =>
+      `<div class="log-item ${e.type}">
+         <span class="log-time">${e.ts}</span>
+         <span>${e.msg}</span>
+       </div>`
+    ).join('');
+  }
+
+  document.getElementById('stat-total').textContent = anomalyLog.length;
+  document.getElementById('stat-warn').textContent  = statWarn;
+  document.getElementById('stat-crit').textContent  = statCrit;
+}
+
+// ══════════════════════════════════════════════
+//  CLAUDE AI CALLS
+// ══════════════════════════════════════════════
+async function callClaude(system, user, el) {
+  el.className = 'ai-panel loading';
+  el.textContent = 'AI đang phân tích';
+  el.style.display = 'block';
+  try {
+    const res = await fetch('https://api.anthropic.com/v1/messages', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: 'claude-sonnet-4-20250514',
+        max_tokens: 1000,
+        system,
+        messages: [{ role: 'user', content: user }]
+      })
+    });
+    const data = await res.json();
+    el.className = 'ai-panel';
+    el.textContent = data.content?.[0]?.text || 'Không có phản hồi.';
+  } catch(e) {
+    el.className = 'ai-panel';
+    el.textContent = 'Lỗi kết nối API.';
+  }
+}
+
+function runPredictAI() {
+  if (dTemp.length < 10) { alert('Cần ít nhất 10 điểm dữ liệu!'); return; }
+  const sys = `Bạn là chuyên gia phân tích chuỗi thời gian cho hệ thống điều khiển quạt tự động (ESP32, Fuzzy Logic, PID).
+Trả lời ngắn gọn bằng tiếng Việt, tối đa 4 câu. Phân tích xu hướng thực tế từ dữ liệu, dự đoán 5-10 phút tới, và đưa ra khuyến nghị cụ thể (có nên pre-cooling? điều chỉnh gì?).`;
+  const d = lastData;
+  const recent20 = dTemp.slice(-20).map(v => v.toFixed(1)).join(', ');
+  const hum20    = dHum.slice(-20).map(v => v.toFixed(1)).join(', ');
+  const usr = `Nhiệt độ 20 điểm gần nhất (mỗi ~2s): [${recent20}]°C
+Độ ẩm tương ứng: [${hum20}]%
+Hiện tại: T=${(+d.temp||0).toFixed(1)}°C | H=${(+d.hum||0).toFixed(1)}% | RPM target=${Math.round(d.targetRPM||0)} | RPM actual=${Math.round(d.currentRPM||0)}
+Phân tích xu hướng và đề xuất hành động.`;
+  callClaude(sys, usr, document.getElementById('predict-ai-box'));
+}
+
+function runAnomalyAI() {
+  const sys = `Bạn là chuyên gia chẩn đoán lỗi hệ thống điều khiển quạt ESP32 (Fuzzy + PID + Encoder PPR=330).
+Trả lời ngắn gọn bằng tiếng Việt, tối đa 5 câu. Chỉ ra nguyên nhân có khả năng nhất và hướng khắc phục cụ thể, ưu tiên theo mức độ nghiêm trọng.`;
+  const d = lastData;
+  const logStr = anomalyLog.slice(0, 15).map(e => `[${e.ts}][${e.type.toUpperCase()}] ${e.msg}`).join('\n') || 'Không có sự kiện.';
+  const usr = `Dữ liệu: T=${(+d.temp||0).toFixed(1)}°C | H=${(+d.hum||0).toFixed(1)}% | Target=${Math.round(d.targetRPM||0)} RPM | Actual=${Math.round(d.currentRPM||0)} RPM | PWM=${d.pwm??'--'}
+Thống kê phiên: ${statWarn} cảnh báo, ${statCrit} nguy hiểm.
+Nhật ký bất thường:\n${logStr}
+Chẩn đoán nguyên nhân và đề xuất khắc phục.`;
+  callClaude(sys, usr, document.getElementById('anomaly-ai-box'));
+}
+
+// ══════════════════════════════════════════════
+//  PID CONTROLS
+// ══════════════════════════════════════════════
+['kp','ki','kd'].forEach(k => {
+  document.getElementById(k).addEventListener('input', function() {
+    const dec = k === 'kp' ? 1 : 2;
+    document.getElementById(k+'-val').textContent = (+this.value).toFixed(dec);
+  });
+});
+
+function sendPID() {
+  const kp = +document.getElementById('kp').value;
+  const ki = +document.getElementById('ki').value;
+  const kd = +document.getElementById('kd').value;
+  if (mqttClient && mqttClient.connected) {
+    mqttClient.publish(T_PID, JSON.stringify({ kp, ki, kd }));
+    // Flash confirm
+    const btn = document.querySelector('[onclick="sendPID()"]');
+    const orig = btn.textContent;
+    btn.textContent = '✓ Đã gửi';
+    btn.style.background = 'var(--green)';
+    setTimeout(() => { btn.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg> Gửi PID'; btn.style.background = ''; }, 1500);
+  } else {
+    alert('Chưa kết nối MQTT!');
+  }
+}
+
+function resetPID() {
+  document.getElementById('kp').value = 5; document.getElementById('kp-val').textContent = '5.0';
+  document.getElementById('ki').value = 0.1; document.getElementById('ki-val').textContent = '0.10';
+  document.getElementById('kd').value = 0.1; document.getElementById('kd-val').textContent = '0.10';
+}
+
+function setMode(mode) {
+  if (!mqttClient || !mqttClient.connected) { alert('Chưa kết nối MQTT!'); return; }
+  mqttClient.publish(T_CTRL, JSON.stringify({ mode }));
+  if (mode === 'auto') {
+    highlightLevel(-1);
+    document.getElementById('manual-status').textContent = '';
+    document.getElementById('mode-badge').textContent = 'AUTO';
+    document.getElementById('mode-badge').className = 'mode-badge mode-auto';
+  }
+}
+
+// Gửi lệnh manual level 0/1/2/3 xuống ESP32
+function setLevel(lv) {
+  if (!mqttClient || !mqttClient.connected) { alert('Chưa kết nối MQTT!'); return; }
+  // Bước 1: chuyển sang manual mode
+  // Bước 2: gửi level trong cùng 1 payload
+  mqttClient.publish(T_CTRL, JSON.stringify({ mode: 'manual', level: lv }));
+  highlightLevel(lv);
+  const rpmMap = [0, 93, 186, 280];
+  const labelMap = ['Tắt', 'Thấp – 93 RPM', 'Vừa – 186 RPM', 'Cao – 280 RPM'];
+  document.getElementById('manual-status').textContent =
+    `→ Đã gửi mức ${lv}: ${labelMap[lv]}`;
+  document.getElementById('mode-badge').textContent = 'MANUAL';
+  document.getElementById('mode-badge').className = 'mode-badge mode-manual';
+}
+
+// Highlight nút level đang active (lv=-1 khi auto mode)
+function highlightLevel(lv) {
+  for (let i = 0; i <= 3; i++) {
+    const btn = document.getElementById('lv-' + i);
+    if (!btn) continue;
+    // Xóa tất cả class active cũ
+    btn.classList.remove('active-0','active-1','active-2','active-3');
+    if (i === lv) btn.classList.add('active-' + lv);
+  }
+}
+
+// ══════════════════════════════════════════════
+//  MQTT
+// ══════════════════════════════════════════════
+function connectMQTT() {
+  const dot = document.getElementById('conn-dot');
+  const txt = document.getElementById('conn-text');
+  dot.className = 'conn-dot'; txt.textContent = 'Đang kết nối...';
+
+  mqttClient = mqtt.connect(BROKER, {
+    username: USER, password: PASS,
+    clientId: 'WebDash_' + Math.random().toString(16).substr(2, 8),
+    reconnectPeriod: 5000
+  });
+
+  mqttClient.on('connect', () => {
+    dot.className = 'conn-dot ok'; txt.textContent = 'Kết nối HiveMQ';
+    mqttClient.subscribe(T_STATUS);
+    mqttClient.subscribe(T_ALERT);
+  });
+  mqttClient.on('error',   () => { dot.className = 'conn-dot err'; txt.textContent = 'Lỗi kết nối'; });
+  mqttClient.on('offline', () => { dot.className = 'conn-dot'; txt.textContent = 'Mất kết nối...'; });
+
+  mqttClient.on('message', (topic, msg) => {
+    try {
+      const d = JSON.parse(msg.toString());
+      if (topic === T_STATUS) {
+        updateUI(d);
+        pushChart(+d.temp, +d.hum, +d.targetRPM, +d.currentRPM);
+        history.push({ t: +d.temp, h: +d.hum, tgt: +d.targetRPM, cur: +d.currentRPM });
+        if (history.length > 120) history.shift();
+        checkAnomalies(d);
+        if (history.length % 5 === 0) updatePredictions();
+      }
+      // Alert từ ESP32 (nếu có)
+      if (topic === T_ALERT) {
+        const ts = new Date().toLocaleTimeString('vi-VN');
+        anomalyLog.unshift({ type:'danger', msg: d.msg, ts });
+        statCrit++;
+        if (anomalyLog.length > 40) anomalyLog.splice(40);
+      }
+    } catch(e) {}
+  });
+}
+
+connectMQTT();
+</script>
+</body>
+</html>
